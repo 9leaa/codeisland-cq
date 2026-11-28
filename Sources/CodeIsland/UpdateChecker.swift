@@ -53,6 +53,7 @@ final class UpdateChecker: NSObject, ObservableObject {
 
     /// Wire up Sparkle. Call once from `AppDelegate.applicationDidFinishLaunching`.
     func start() {
+        guard Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil else { return }
         #if DEBUG
         // Sparkle crashes if we run without a proper Bundle ID (e.g. raw executable via Xcode/SPM)
         if Bundle.main.bundleIdentifier == nil {
@@ -74,6 +75,10 @@ final class UpdateChecker: NSObject, ObservableObject {
 
     /// User-initiated check. Sparkle presents its own progress / prompt UI.
     func checkForUpdates() {
+        guard Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil else {
+            state = .failed("This local build is updated from its source checkout.")
+            return
+        }
         guard updater.canCheckForUpdates else { return }
         state = .checking
         controller.checkForUpdates(nil)

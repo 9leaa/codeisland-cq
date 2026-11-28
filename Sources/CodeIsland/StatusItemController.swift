@@ -1,47 +1,159 @@
 import AppKit
 
-extension UserDefaults {
-    @objc dynamic var hideWhenNoSession: Bool {
-        bool(forKey: SettingsKey.hideWhenNoSession)
-    }
-}
-
 @MainActor
-final class StatusItemController: NSObject {
+final class StatusItemController: NSObject, NSMenuDelegate {
     static let shared = StatusItemController()
 
+    private static let intervals = [30, 60, 300, 900]
+    private static let intervalKey = "cqMeterRefreshSeconds"
+
     private var statusItem: NSStatusItem?
-    private var observation: NSKeyValueObservation?
-    private lazy var menu: NSMenu = makeMenu()
+    private let menu = NSMenu()
+    private var snapshots: [QuotaSnapshot] = []
+    private var refreshTask: Task<Void, Never>?
+    private var refreshTimer: Timer?
+    private var failed = false
 
-    func startObserving() {
-        syncVisibility()
-        observation = UserDefaults.standard.observe(
-            \.hideWhenNoSession, options: [.new]
-        ) { [weak self] _, _ in
-            Task { @MainActor in self?.syncVisibility() }
+    private var chinese: Bool { L10n.shared.effectiveLanguage.hasPrefix("zh") }
+
+    private var refreshSeconds: Int {
+        let current = UserDefaults.standard.integer(forKey: Self.intervalKey)
+        return Self.intervals.contains(current) ? current : 300
+    }
+
+    func startObserving(refreshQuotas: Bool = true) {
+        guard statusItem == nil else { return }
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.image = Self.menuBarIcon()
+        item.button?.imagePosition = .imageLeading
+        item.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        item.button?.title = QuotaSnapshot.menuTitle(snapshots)
+        item.button?.toolTip = chinese ? "5 小时剩余 · Codex、Claude、Gemini" : "5-hour remaining · Codex, Claude, Gemini"
+        item.menu = menu
+        menu.delegate = self
+        statusItem = item
+        rebuildMenu()
+        if refreshQuotas {
+            scheduleRefresh()
+            refreshQuotasNow()
         }
     }
 
-    private func syncVisibility() {
-        if SettingsManager.shared.hideWhenNoSession {
-            showStatusItem()
-        } else {
-            hideStatusItem()
+    private func scheduleRefresh() {
+        refreshTimer?.invalidate()
+        let timer = Timer(timeInterval: TimeInterval(refreshSeconds), repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshQuotasNow() }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        refreshTimer = timer
     }
 
-    private func showStatusItem() {
-        if statusItem == nil {
-            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-            if let button = item.button {
-                button.image = Self.menuBarIcon()
-                button.imageScaling = .scaleProportionallyDown
-                button.toolTip = "CodeIsland"
+    @objc private func refreshQuotasNow() {
+        guard refreshTask == nil else { return }
+        refreshTask = Task {
+            let result = await Task.detached(priority: .utility) { Result { try QuotaReader.read() } }.value
+            switch result {
+            case .success(let values):
+                snapshots = values
+                failed = false
+            case .failure:
+                snapshots = []
+                failed = true
             }
-            item.menu = menu
-            statusItem = item
+            statusItem?.button?.title = QuotaSnapshot.menuTitle(snapshots)
+            refreshTask = nil
+            rebuildMenu()
         }
+        rebuildMenu()
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        rebuildMenu()
+    }
+
+    private func rebuildMenu() {
+        menu.removeAllItems()
+        menu.autoenablesItems = false
+        let refresh = action(
+            refreshTask != nil ? (chinese ? "正在刷新…" : "Refreshing…") : (chinese ? "刷新额度" : "Refresh quotas"),
+            #selector(refreshQuotasNow)
+        )
+        refresh.isEnabled = refreshTask == nil
+        menu.addItem(refresh)
+        if failed {
+            addLabel(chinese ? "额度服务暂不可用" : "Quota service unavailable")
+        }
+
+        for (id, name) in QuotaSnapshot.order {
+            menu.addItem(.separator())
+            let snapshot = snapshots.first { $0.provider == id }
+            let heading = NSMenuItem(title: name + (snapshot?.plan.map { " · " + $0 } ?? ""), action: nil, keyEquivalent: "")
+            heading.attributedTitle = NSAttributedString(string: heading.title, attributes: [
+                .font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize),
+            ])
+            menu.addItem(heading)
+            addWindow(chinese ? "5 小时" : "5 hours", snapshot?.shortWindow)
+            addWindow(chinese ? "一周" : "Weekly", snapshot?.weeklyWindow)
+            if let snapshot, snapshot.status != "ok", let message = snapshot.message {
+                addLabel(message, indent: 1)
+            }
+            if id == "codex", let snapshot, snapshot.status == "ok" {
+                let count = snapshot.resetCredits ?? (snapshot.resetCreditExpiresAt.isEmpty ? nil : snapshot.resetCreditExpiresAt.count)
+                let quantity = count.map(String.init) ?? (chinese ? "未知" : "unknown")
+                addLabel(chinese ? "重置卡 · \(quantity)" : "Reset cards · \(quantity)", indent: 1)
+                for expiration in snapshot.resetCreditExpiresAt.compactMap(QuotaSnapshot.date).sorted() {
+                    let date = expiration.formatted(date: .abbreviated, time: .shortened)
+                    addLabel(chinese ? "到期 · \(date)" : "Expires · \(date)", indent: 2)
+                }
+            }
+        }
+        if let updated = snapshots.compactMap({ QuotaSnapshot.date($0.updatedAt) }).max() {
+            menu.addItem(.separator())
+            let time = updated.formatted(date: .omitted, time: .shortened)
+            addLabel(chinese ? "更新于 \(time)" : "Updated at \(time)")
+        }
+        menu.addItem(.separator())
+        let intervalItem = NSMenuItem(title: chinese ? "刷新间隔" : "Refresh interval", action: nil, keyEquivalent: "")
+        let intervals = NSMenu()
+        for seconds in Self.intervals {
+            let title = seconds < 60
+                ? (chinese ? "\(seconds) 秒" : "\(seconds) seconds")
+                : (chinese ? "\(seconds / 60) 分钟" : "\(seconds / 60) minutes")
+            let item = action(title, #selector(setRefreshInterval(_:)))
+            item.tag = seconds
+            item.state = seconds == refreshSeconds ? .on : .off
+            intervals.addItem(item)
+        }
+        intervalItem.submenu = intervals
+        menu.addItem(intervalItem)
+        menu.addItem(action(L10n.shared["settings_ellipsis"], #selector(openSettings)))
+        menu.addItem(action(L10n.shared["quit"], #selector(quitApp)))
+    }
+
+    private func addWindow(_ label: String, _ window: QuotaSnapshot.Window?) {
+        let percentage = QuotaSnapshot.percentage(window?.remainingPercent)
+        let time = QuotaSnapshot.date(window?.resetsAt)?.formatted(date: .abbreviated, time: .shortened)
+        let reset = time.map { chinese ? " · \($0) 重置" : " · resets \($0)" } ?? ""
+        addLabel("\(label) · \(percentage)\(reset)", indent: 1)
+    }
+
+    private func addLabel(_ title: String, indent: Int = 0) {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.indentationLevel = indent
+        item.isEnabled = false
+        menu.addItem(item)
+    }
+
+    private func action(_ title: String, _ selector: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
+        item.target = self
+        return item
+    }
+
+    @objc private func setRefreshInterval(_ sender: NSMenuItem) {
+        UserDefaults.standard.set(sender.tag, forKey: Self.intervalKey)
+        scheduleRefresh()
+        rebuildMenu()
     }
 
     /// Menu-bar art is a *template* image by macOS convention (#313): alpha-only
@@ -76,36 +188,6 @@ final class StatusItemController: NSObject {
         }
         image.isTemplate = true
         return image
-    }
-
-    private func hideStatusItem() {
-        guard let statusItem else { return }
-        NSStatusBar.system.removeStatusItem(statusItem)
-        self.statusItem = nil
-    }
-
-    private func makeMenu() -> NSMenu {
-        let menu = NSMenu()
-
-        let settingsItem = NSMenuItem(
-            title: L10n.shared["settings_ellipsis"],
-            action: #selector(openSettings),
-            keyEquivalent: ""
-        )
-        settingsItem.target = self
-        menu.addItem(settingsItem)
-
-        menu.addItem(.separator())
-
-        let quitItem = NSMenuItem(
-            title: L10n.shared["quit"],
-            action: #selector(quitApp),
-            keyEquivalent: ""
-        )
-        quitItem.target = self
-        menu.addItem(quitItem)
-
-        return menu
     }
 
     @objc private func openSettings() {
