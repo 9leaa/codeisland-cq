@@ -2963,6 +2963,11 @@ private struct SessionListView: View {
                             markedForRemoval: marked
                         )
                         .opacity(marked ? 0.6 : 1)
+                        .onHover { inside in
+                            if inside {
+                                appState.markCompletionRead(sessionId)
+                            }
+                        }
                         .accessibilityHint(marked ? Text(L10n.shared["remove_idle_sessions_marked"]) : Text(""))
                     }
                 }

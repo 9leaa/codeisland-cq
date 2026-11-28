@@ -340,6 +340,8 @@ final class AppState {
     @ObservationIgnored
     var completionAutoCollapseDelay: TimeInterval = 5
     private var completionQueue: [String] = []
+    @ObservationIgnored
+    private var readCompletionCards = ReadCompletionCards()
     /// The queued completion whose card waits on Smart Suppress's look at
     /// its session's tab (off the main thread). It is the next card on its
     /// way: nothing else leaves the queue meanwhile.
@@ -351,6 +353,7 @@ final class AppState {
         didSet {
             if completionHasBeenEntered, let sid = justCompletedSessionId {
                 followUps.completionSeen(sessionId: sid)
+                markCompletionRead(sid)
             }
         }
     }
@@ -559,6 +562,7 @@ final class AppState {
     }
 
     private func cleanupIdleSessions() {
+        cleanupReadCompletions()
         // 1. Verify monitored PIDs are still alive (DispatchSource can silently miss exits)
         //    Also kill orphaned processes (ppid <= 1, terminal closed but process survived).
         let sweep = processMonitor.sweep()
@@ -937,6 +941,7 @@ final class AppState {
     /// so leaked continuations / connections are impossible. Atomic batch removals defer
     /// derived-state work with `refresh: false`, then refresh once after the whole group is gone.
     func removeSession(_ sessionId: String, refresh: Bool = true) {
+        readCompletionCards.remove(sessionId)
         let displayOnlyWaitBefore = displayOnlyWaitKind(forSession: sessionId)
         // Resume ALL pending continuations for this session
         drainPermissions(forSession: sessionId, reason: "removeSession")
@@ -1058,6 +1063,22 @@ final class AppState {
         startRotationIfNeeded()
         refreshDerivedState()
         scheduleSave()
+    }
+
+    func markCompletionRead(_ sessionID: String, now: Date = Date()) {
+        guard sessions[sessionID]?.status == .idle,
+              readCompletionCards.markRead(sessionID, now: now) else { return }
+        cleanupReadCompletions(now: now)
+    }
+
+    private func cleanupReadCompletions(now: Date = Date()) {
+        guard readCompletionCards.containsReadCards() else { return }
+        let eligible = idleSessionRemovalSelection.groups.filter { group in
+            group.allSatisfy { displayOnlyWaitKind(forSession: $0) == nil }
+        }
+        let groups = readCompletionCards.groupsToRemove(from: eligible, now: now)
+        guard !groups.isEmpty else { return }
+        removeIdleSessions(selection: IdleSessionRemovalSelection(groups: groups))
     }
 
     /// Whether an input may bring back a card the user removed. Any input may
@@ -1212,6 +1233,7 @@ final class AppState {
     /// Cowork turn), the follow-up, then the completion card or the glance dot.
     func announceCompletion(_ decision: AttentionDecision, sessionId: String) {
         guard let completion = decision.completion else { return }
+        readCompletionCards.finished(sessionId)
         // The session card reads ERROR until the next prompt.
         sessions[sessionId]?.lastTurnFailed = completion.turnFailed
         if case .trackCompletion(let turnFailed)? = decision.followUp {
@@ -1554,6 +1576,7 @@ final class AppState {
     /// Recompute cached status/source/counts from sessions in a single O(n) pass.
     /// Call after any mutation to `sessions` or session status.
     func refreshDerivedState() {
+        readCompletionCards.retain { sessions[$0]?.status == .idle }
         let summary = deriveSessionSummary(from: sessions)
         // Whenever no session is actively working, honor the user-configured
         // default mascot. Covers both "no sessions at all" (#102) and "all
