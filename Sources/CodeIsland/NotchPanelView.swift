@@ -89,11 +89,11 @@ struct NotchPanelView: View {
     /// First launch / no-session state should still render a visible marker so the app
     /// doesn't disappear completely behind the physical notch.
     private var showIdleIndicator: Bool {
-        !isActive && !hideWhenNoSession
+        !isActive && !(hideWhenNoSession && appState.isIslandIdle)
     }
     /// Whether the bar content should be visible (respects hideWhenNoSession)
     private var showBar: Bool {
-        isActive && !(hideWhenNoSession && appState.activeSessionCount == 0)
+        isActive && !(hideWhenNoSession && appState.isIslandIdle)
     }
     private var shouldShowExpanded: Bool {
         appState.surface.isExpanded && (showBar || showIdleIndicator)

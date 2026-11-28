@@ -246,7 +246,7 @@ class PanelWindowController: NSObject, NSWindowDelegate {
         super.init()
     }
 
-    /// Watch `sessions` / `surface` for changes that affect panel visibility.
+    /// Watch session and completion state for changes that affect panel visibility.
     ///
     /// `withObservationTracking` is one-shot, so it has to be re-armed. Doing
     /// that from a 500 ms polling loop meant a permanent timer wakeup on a Mac
@@ -264,6 +264,7 @@ class PanelWindowController: NSObject, NSWindowDelegate {
         withObservationTracking {
             _ = appState.sessions
             _ = appState.surface
+            _ = appState.isIslandIdle
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
@@ -722,7 +723,7 @@ class PanelWindowController: NSObject, NSWindowDelegate {
             return
         }
 
-        if settings.hideWhenNoSession && appState.activeSessionCount == 0 {
+        if settings.hideWhenNoSession && appState.isIslandIdle {
             panel.orderOut(nil)
             MascotAnimationGate.shared.setPanelVisible(false)
             return

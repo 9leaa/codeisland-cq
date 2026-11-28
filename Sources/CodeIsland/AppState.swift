@@ -1535,6 +1535,12 @@ final class AppState {
     private(set) var activeSessionCount: Int = 0
     private(set) var totalSessionCount: Int = 0
 
+
+    /// An idle island can hide once any completion indicator has gone away.
+    var isIslandIdle: Bool {
+        activeSessionCount == 0 && !surface.isExpanded && !glanceCompletionActive
+    }
+
     var currentTool: String? {
         // When approvals/questions are pending, always reflect the *front of the queue*.
         // Otherwise a second incoming request can overwrite session.currentTool and make
