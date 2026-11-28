@@ -1,48 +1,42 @@
+import AppKit
 import SwiftUI
 
 struct QuotaPopoverView: View {
-    static let width: CGFloat = 470
+    static let width: CGFloat = 400
 
     let snapshots: [QuotaSnapshot]
     let chinese: Bool
 
-    private let nameWidth: CGFloat = 126
+    private let nameWidth: CGFloat = 112
+    private let columnSpacing: CGFloat = 12
     private let secondary = Color(red: 0.73, green: 0.76, blue: 0.82)
     private let divider = Color.white.opacity(0.15)
 
     var body: some View {
         TimelineView(.everyMinute) { context in
             VStack(alignment: .leading, spacing: 0) {
-                Text(chinese ? "额度详情" : "Quota details")
-                    .font(.system(size: 20, weight: .semibold))
-                    .padding(.bottom, 12)
-                    .accessibilityAddTraits(.isHeader)
-
-                rule
-                HStack(spacing: 16) {
+                HStack(spacing: columnSpacing) {
                     Color.clear.frame(width: nameWidth, height: 1).accessibilityHidden(true)
                     columnTitle(chinese ? "5 小时剩余" : "5-hour remaining")
                     columnTitle(chinese ? "周额度剩余" : "Weekly remaining")
                 }
-                .padding(.vertical, 8)
+                .padding(.bottom, 5)
 
                 ForEach(QuotaSnapshot.order, id: \.0) { id, name in
                     rule
                     row(id: id, name: name, now: context.date)
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 15)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
         }
         .frame(width: Self.width)
         .fixedSize(horizontal: false, vertical: true)
         .foregroundStyle(Color.white)
         .background {
-            LinearGradient(
-                colors: [Color(red: 0.14, green: 0.16, blue: 0.21), Color(red: 0.10, green: 0.12, blue: 0.17)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+            QuotaPopoverMaterial()
+                .overlay(Color(red: 0.11, green: 0.13, blue: 0.18).opacity(0.52))
+                .allowsHitTesting(false)
         }
         .environment(\.colorScheme, .dark)
     }
@@ -62,14 +56,9 @@ struct QuotaPopoverView: View {
     private func row(id: String, name: String, now: Date) -> some View {
         let snapshot = snapshots.first { $0.provider == id }
         let available = snapshot?.status == "ok" ? snapshot : nil
-        return HStack(alignment: .top, spacing: 16) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(name).font(.system(size: 17, weight: .semibold))
-                if id == "gemini" {
-                    Text(chinese ? "反重力" : "Antigravity")
-                        .font(.system(size: 11))
-                        .foregroundStyle(secondary)
-                }
+        return HStack(alignment: .top, spacing: columnSpacing) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(.system(size: 15, weight: .semibold))
                 if id == "codex", let cards = available?.resetCardSummary {
                     Text(chinese ? "重置卡 \(cards.total) 张" : "Reset cards: \(cards.total)")
                         .font(.system(size: 11, weight: .medium))
@@ -87,16 +76,16 @@ struct QuotaPopoverView: View {
             quotaCell(available?.shortWindow, now: now, period: chinese ? "5 小时" : "5-hour quota")
             quotaCell(available?.weeklyWindow, now: now, period: chinese ? "周额度" : "Weekly quota")
         }
-        .padding(.vertical, 11)
+        .padding(.vertical, 7)
         .help(snapshot?.status != "ok" ? snapshot?.message ?? "" : "")
     }
 
     private func quotaCell(_ window: QuotaSnapshot.Window?, now: Date, period: String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 3) {
             if let window, (0...100).contains(window.remainingPercent) {
                 let reset = QuotaSnapshot.date(window.resetsAt)
                 Text(QuotaSnapshot.percentage(window.remainingPercent))
-                    .font(.system(size: 23, weight: .semibold))
+                    .font(.system(size: 20, weight: .semibold))
                     .monospacedDigit()
                 ProgressView(value: window.remainingPercent, total: 100)
                     .progressViewStyle(QuotaBarStyle(color: window.remainingPercent <= 20
@@ -115,7 +104,7 @@ struct QuotaPopoverView: View {
                     .foregroundStyle(secondary)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 52, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 32, alignment: .topLeading)
         .accessibilityElement(children: .combine)
         .accessibilityHint(Text(period))
     }
@@ -142,6 +131,18 @@ struct QuotaPopoverView: View {
         let value = date.formatted(style)
         return chinese ? "\(value) 到期" : "Expires \(value)"
     }
+}
+
+private struct QuotaPopoverMaterial: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .popover
+        view.blendingMode = .behindWindow
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }
 
 private struct QuotaBarStyle: ProgressViewStyle {

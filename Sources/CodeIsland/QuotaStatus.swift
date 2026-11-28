@@ -16,7 +16,7 @@ struct QuotaSnapshot: Decodable, Sendable {
     let status: String
     let message: String?
 
-    static let order = [("codex", "Codex"), ("claude", "Claude"), ("gemini", "Gemini")]
+    static let order = [("codex", "Codex"), ("claude", "Claude"), ("gemini", "Antigravity")]
 
     var resetCardSummary: (total: Int, expirations: [Date])? {
         let dates = resetCreditExpiresAt.compactMap(Self.date).sorted()

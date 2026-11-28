@@ -28,8 +28,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         item.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         item.button?.title = QuotaSnapshot.menuTitle(snapshots)
         item.button?.toolTip = chinese
-            ? "5 小时剩余 · Codex、Claude、Gemini\n右键打开刷新与设置"
-            : "5-hour remaining · Codex, Claude, Gemini\nRight-click for refresh and settings"
+            ? "5 小时剩余 · Codex、Claude、Antigravity\n右键打开刷新与设置"
+            : "5-hour remaining · Codex, Claude, Antigravity\nRight-click for refresh and settings"
         item.button?.target = self
         item.button?.action = #selector(statusItemPressed(_:))
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
