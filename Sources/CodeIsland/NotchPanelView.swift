@@ -22,71 +22,6 @@ enum NotchWidthMetrics {
 
 // MARK: - Hover interaction state machine
 
-/// Where the island is in its hover interaction. `prehover` is the immediate
-/// lightweight acknowledgement (slight widen + scale) shown while the expand
-/// delay is still running — a quick mouse pass-through only ever plays this
-/// first stage and reverses, instead of popping the full panel open.
-enum NotchHoverPhase {
-    case collapsed
-    case prehover
-    case expanded
-}
-
-enum NotchHoverEvent {
-    case mouseEntered
-    case mouseExited
-    case expandDelayElapsed
-    case collapseDelayElapsed
-}
-
-enum NotchHoverInteraction {
-    static let prehoverAnimationDuration: TimeInterval = 0.21
-    static let expandDelay: TimeInterval = 0.5
-    static let collapseDelay: TimeInterval = 0.5
-    static let prehoverWidthDelta: CGFloat = 7
-    static let prehoverScale: CGFloat = 1.004
-
-    /// User-tunable range for `expandDelay` (Settings → Behavior). Below 0.1s
-    /// every pass of the pointer toward the menu bar would pop the panel open;
-    /// past 1s the island stops feeling like it responds to hover at all.
-    static let expandDelayRange: ClosedRange<TimeInterval> = 0.1...1.0
-    static let expandDelayStep: TimeInterval = 0.05
-
-    /// The stored preference, clamped into `expandDelayRange`. A value written
-    /// by hand (`defaults write`) or a corrupt one must never yield a zero or
-    /// negative timer interval, so non-finite input falls back to the default.
-    static func expandDelay(forSetting raw: Double) -> TimeInterval {
-        guard raw.isFinite else { return expandDelay }
-        return min(max(raw, expandDelayRange.lowerBound), expandDelayRange.upperBound)
-    }
-
-    /// Whether an elapsed hover delay may still open the session list. A card
-    /// the island opened during the delay (an approval, or a question the user
-    /// just clicked open) is waiting on the user; swapping it for the list
-    /// would hide the one thing that needs an answer.
-    static func hoverExpansionMayReplace(_ surface: IslandSurface) -> Bool {
-        switch surface {
-        case .approvalCard, .questionCard: return false
-        default: return true
-        }
-    }
-
-    static func nextPhase(from phase: NotchHoverPhase, event: NotchHoverEvent) -> NotchHoverPhase {
-        switch (phase, event) {
-        case (.collapsed, .mouseEntered):
-            return .prehover
-        case (.prehover, .mouseExited):
-            return .collapsed
-        case (.prehover, .expandDelayElapsed):
-            return .expanded
-        case (.expanded, .collapseDelayElapsed):
-            return .collapsed
-        default:
-            return phase
-        }
-    }
-}
-
 enum ToolNameDisplay {
     static let compactMaxCharacters = 24
     static let compactMaxWidth: CGFloat = 120
@@ -119,7 +54,6 @@ struct NotchPanelView: View {
 
     @AppStorage(SettingsKey.contentFontSize) private var contentFontSize = SettingsDefaults.contentFontSize
     @AppStorage(SettingsKey.showAgentDetails) private var showAgentDetails = SettingsDefaults.showAgentDetails
-    @AppStorage(SettingsKey.smartSuppress) private var smartSuppress = SettingsDefaults.smartSuppress
     @AppStorage(SettingsKey.hideWhenNoSession) private var hideWhenNoSession = SettingsDefaults.hideWhenNoSession
     @AppStorage(SettingsKey.showToolStatus) private var showToolStatus = SettingsDefaults.showToolStatus
     @AppStorage(SettingsKey.collapsedWidthScale) private var collapsedWidthScale = SettingsDefaults.collapsedWidthScale
@@ -135,12 +69,10 @@ struct NotchPanelView: View {
     /// Delayed hover: prevents accidental expansion when mouse passes through
     @State private var hoverTimer: Timer?
     @State private var isHovered = false
-    @State private var idleHovered = false
+    @State private var hoverZone: NotchHoverZone?
     /// The remove-idle banner's height while it is up, which the session list
     /// gives up (its estimate until the first layout measures it).
     @State private var removalBannerHeight: CGFloat = 50
-    /// Three-stage hover: collapsed → prehover (immediate ack) → expanded (after delay)
-    @State private var hoverPhase: NotchHoverPhase = .collapsed
     /// Curtain animation for tool status toggle
     @State private var curtainOffset: CGFloat = 0
     @State private var curtainOpacity: Double = 1
@@ -164,14 +96,8 @@ struct NotchPanelView: View {
         isActive && !(hideWhenNoSession && appState.activeSessionCount == 0)
     }
     private var shouldShowExpanded: Bool {
-        showBar && appState.surface.isExpanded
+        appState.surface.isExpanded && (showBar || showIdleIndicator)
     }
-    /// Prehover acknowledgement is only rendered on the collapsed active bar —
-    /// once the surface expands (from hover or any other path) it disappears.
-    private var shouldShowPrehover: Bool {
-        showBar && !shouldShowExpanded && hoverPhase == .prehover
-    }
-
     private var collapsedRecapTooltip: String {
         guard showSessionRecap, !shouldShowExpanded else { return "" }
         let sid = appState.rotatingSessionId ?? appState.activeSessionId ?? appState.sessions.keys.sorted().first
@@ -199,9 +125,9 @@ struct NotchPanelView: View {
     /// Total panel width — adapts based on state and screen geometry
     private var panelWidth: CGFloat {
         let nw = effectiveNotchW
-        if showIdleIndicator { return idleHovered ? nw + compactWingWidth * 2 + 80 : nw + compactWingWidth * 2 }
-        if !isActive { return hasNotch ? nw - 20 : nw }
         if shouldShowExpanded { return min(max(nw + 200, 580), maxPanelWidth) }
+        if showIdleIndicator { return nw + compactWingWidth * 2 }
+        if !isActive { return hasNotch ? nw - 20 : nw }
         return collapsedBarWidth + quotaReserve.extraWidth + rightWingReserve
     }
 
@@ -221,9 +147,7 @@ struct NotchPanelView: View {
 
     /// The collapsed active bar, before any room for the plan-limit chip.
     private var collapsedBarWidth: CGFloat {
-        // Immediate hover acknowledgement: a slight widen while the expand delay runs
-        let prehoverExtra: CGFloat = shouldShowPrehover ? NotchHoverInteraction.prehoverWidthDelta : 0
-        return effectiveNotchW + compactWingWidth * 2 + collapsedStatusExtra + prehoverExtra
+        effectiveNotchW + compactWingWidth * 2 + collapsedStatusExtra
     }
 
     /// Status and tool-status reserves, split evenly between the two wings.
@@ -252,10 +176,105 @@ struct NotchPanelView: View {
         )
     }
 
+    private var islandOffset: CGFloat { quotaReserve.shift + rightWingReserve / 2 }
+
+    private func cancelHoverTimer() {
+        hoverTimer?.invalidate()
+        hoverTimer = nil
+    }
+
+    private func openFromClick() {
+        guard appState.surface == .collapsed else { return }
+        cancelHoverTimer()
+        if appState.hiddenPendingQuestionSessionId != nil {
+            appState.openPendingQuestionCard()
+        } else {
+            appState.togglePanelFromShortcut(islandAway: false)
+        }
+    }
+
+    private func handleHover(_ phase: HoverPhase) {
+        switch phase {
+        case .active(let point):
+            if !isHovered {
+                isHovered = true
+                appState.followUps.pointerOverIsland = true
+                cancelHoverTimer()
+            }
+            if case .completionCard = appState.surface {
+                appState.completionHasBeenEntered = true
+            }
+            guard appState.surface == .collapsed else { return }
+            let zone = NotchHoverInteraction.zone(
+                at: point.x,
+                center: panelWidth / 2 - islandOffset,
+                notchWidth: hasNotch ? notchW : 0
+            )
+            guard zone != hoverZone else { return }
+            hoverZone = zone
+            cancelHoverTimer()
+            switch zone {
+            case .left:
+                expandFromHover()
+            case .right:
+                hoverTimer = Timer.scheduledTimer(
+                    withTimeInterval: NotchHoverInteraction.expandDelay(forSetting: hoverExpandDelay),
+                    repeats: false
+                ) { _ in
+                    Task { @MainActor in
+                        guard hoverZone == .right else { return }
+                        expandFromHover()
+                    }
+                }
+            case .center:
+                break
+            }
+        case .ended:
+            isHovered = false
+            hoverZone = nil
+            appState.followUps.pointerOverIsland = false
+            cancelHoverTimer()
+            switch appState.surface {
+            case .completionCard where appState.completionHasBeenEntered || appState.deferCollapseOnMouseLeave:
+                appState.deferCollapseOnMouseLeave = false
+                appState.cancelCompletionQueue()
+                withAnimation(NotchAnimation.close) { appState.surface = .collapsed }
+            case .sessionList where SettingsManager.shared.collapseOnMouseLeave:
+                hoverTimer = Timer.scheduledTimer(withTimeInterval: NotchHoverInteraction.collapseDelay, repeats: false) { _ in
+                    Task { @MainActor in
+                        guard !isHovered, appState.surface == .sessionList else { return }
+                        withAnimation(NotchAnimation.close) { appState.surface = .collapsed }
+                    }
+                }
+            default:
+                break
+            }
+        }
+    }
+
+    private func expandFromHover() {
+        guard isHovered, appState.surface == .collapsed else { return }
+        if hapticOnHover {
+            let performer = NSHapticFeedbackManager.defaultPerformer
+            switch hapticIntensity {
+            case 3:
+                performer.perform(.levelChange, performanceTime: .now)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    performer.perform(.levelChange, performanceTime: .now)
+                }
+            case 2:
+                performer.perform(.levelChange, performanceTime: .default)
+            default:
+                performer.perform(.alignment, performanceTime: .default)
+            }
+        }
+        appState.togglePanelFromShortcut(islandAway: false)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
-                if showBar {
+                if showBar || shouldShowExpanded {
                     // Active: compact bar — wider version when expanded
                     HStack(spacing: 0) {
                         CompactLeftWing(appState: appState, expanded: shouldShowExpanded, mascotSize: mascotSize, hasNotch: hasNotch, showToolStatus: showToolStatus)
@@ -274,19 +293,6 @@ struct NotchPanelView: View {
                     // doesn't expand the panel (smart suppress with the
                     // terminal frontmost); expanded cards show it inline.
                     .help(collapsedRecapTooltip)
-                    // With a question waiting off-screen, a click on the collapsed
-                    // bar opens its card. Otherwise the gesture is off entirely so
-                    // the bar keeps behaving exactly as before.
-                    .contentShape(Rectangle())
-                    .gesture(
-                        TapGesture().onEnded {
-                            hoverTimer?.invalidate()
-                            hoverTimer = nil
-                            appState.openPendingQuestionCard()
-                        },
-                        including: !shouldShowExpanded && appState.hiddenPendingQuestionSessionId != nil
-                            ? .all : .subviews
-                    )
                     // 0 means the chip isn't drawn right now (a tool name holds
                     // the slot) — keep the last width so the bar doesn't twitch.
                     .onPreferenceChange(QuotaChipWidthKey.self) { if $0 > 0 { quotaChipWidth = $0 } }
@@ -296,11 +302,9 @@ struct NotchPanelView: View {
                 } else if showIdleIndicator {
                     IdleIndicatorBar(
                         mascotSize: mascotSize,
-                        compactWingWidth: compactWingWidth,
                         notchW: effectiveNotchW,
                         notchHeight: notchHeight,
-                        hasNotch: hasNotch,
-                        hovered: idleHovered
+                        hasNotch: hasNotch
                     )
                 } else {
                     // Idle: just the notch shell
@@ -404,14 +408,21 @@ struct NotchPanelView: View {
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { removalBannerHeight = $0 }
                                 .transition(.opacity.combined(with: .move(edge: .top)))
                             }
-                            SessionListView(
-                                appState: appState,
-                                onlySessionId: nil,
-                                reservedHeight: pending == nil ? 0 : removalBannerHeight
-                            )
+                            if appState.sessions.isEmpty {
+                                Text(L10n.shared["no_agent_sessions"])
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.white.opacity(0.8))
+                                    .frame(maxWidth: .infinity, minHeight: 64)
+                            } else {
+                                SessionListView(
+                                    appState: appState,
+                                    onlySessionId: nil,
+                                    reservedHeight: pending == nil ? 0 : removalBannerHeight
+                                )
+                            }
                         }
                         .animation(reduceMotion ? nil : NotchAnimation.micro, value: appState.pendingIdleSessionRemoval != nil)
-                        .transition(.blurFade.combined(with: .move(edge: .top)))
+                        .transition(.opacity)
                     case .collapsed:
                         EmptyView()
                     }
@@ -426,8 +437,19 @@ struct NotchPanelView: View {
                     bottomRadius: shouldShowExpanded ? 24 : 12,
                     minHeight: notchHeight
                 )
-                .fill(.black)
+                .fill(.black.opacity(shouldShowExpanded ? 0.68 : 0))
             )
+            .overlay(alignment: .top) {
+                if appState.surface == .collapsed && (showBar || showIdleIndicator) {
+                    // Keep one hit region across both wings and the center gap
+                    // even though there is no visible collapsed panel background.
+                    Rectangle()
+                        .fill(.black.opacity(0.02))
+                        .frame(height: notchHeight)
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: openFromClick)
+                }
+            }
             .offset(y: curtainOffset)
             .opacity(curtainOpacity)
             .onChange(of: showToolStatus) { _, newValue in
@@ -449,131 +471,9 @@ struct NotchPanelView: View {
                 }
             }
             .onAppear { displayedToolStatus = showToolStatus }
-            .scaleEffect(shouldShowPrehover ? NotchHoverInteraction.prehoverScale : 1, anchor: .top)
             .contentShape(Rectangle())
-            .onHover { hovering in
-                // The pointer is on the island itself — what follow-up
-                // reminders count as "reading this card" — whatever the
-                // hover then does to the surface below.
-                appState.followUps.pointerOverIsland = hovering
-                // Idle indicator hover — delay un-hover to prevent oscillation when
-                // the animated width change crosses the mouse position (#52).
-                if showIdleIndicator {
-                    if hovering {
-                        hoverTimer?.invalidate()
-                        hoverTimer = nil
-                        withAnimation(NotchAnimation.micro) { idleHovered = true }
-                    } else {
-                        hoverTimer?.invalidate()
-                        hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: false) { _ in
-                            Task { @MainActor in
-                                withAnimation(NotchAnimation.micro) { idleHovered = false }
-                            }
-                        }
-                    }
-                    return
-                }
-                switch appState.surface {
-                case .approvalCard, .questionCard: return
-                case .completionCard:
-                    // Completion card: mark entered on hover-in, block collapse until entered
-                    if hovering {
-                        appState.completionHasBeenEntered = true
-                    } else if appState.completionHasBeenEntered || appState.deferCollapseOnMouseLeave {
-                        // Mouse entered then left — allow collapse (immediate or deferred)
-                        hoverTimer?.invalidate()
-                        hoverTimer = nil
-                        appState.deferCollapseOnMouseLeave = false
-                        appState.cancelCompletionQueue()
-                        withAnimation(NotchAnimation.close) {
-                            appState.surface = .collapsed
-                        }
-                    }
-                    return
-                default: break
-                }
-                // Respect collapseOnMouseLeave setting
-                if !hovering && !SettingsManager.shared.collapseOnMouseLeave { return }
-                // Smart suppress: don't auto-expand when active session's terminal is foreground
-                if hovering && smartSuppress {
-                    if let delegate = NSApp.delegate as? AppDelegate,
-                       let pc = delegate.panelController,
-                       pc.isActiveTerminalForeground() {
-                        return
-                    }
-                }
-
-                isHovered = hovering
-                if hovering {
-                    // Immediate lightweight acknowledgement; a quick pass-through
-                    // only ever plays this first stage and reverses.
-                    withAnimation(NotchAnimation.hoverPrehover) {
-                        hoverPhase = NotchHoverInteraction.nextPhase(from: hoverPhase, event: .mouseEntered)
-                    }
-                    // Delay full expansion to avoid accidental triggers
-                    hoverTimer?.invalidate()
-                    hoverTimer = Timer.scheduledTimer(
-                        withTimeInterval: NotchHoverInteraction.expandDelay(forSetting: hoverExpandDelay),
-                        repeats: false
-                    ) { _ in
-                        Task { @MainActor in
-                            // Guard: mouse may have left during the delay
-                            guard isHovered else { return }
-                            guard NotchHoverInteraction.hoverExpansionMayReplace(appState.surface) else { return }
-                            if hapticOnHover {
-                                let performer = NSHapticFeedbackManager.defaultPerformer
-                                switch hapticIntensity {
-                                case 3: // strong: two taps
-                                    performer.perform(.levelChange, performanceTime: .now)
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                                        performer.perform(.levelChange, performanceTime: .now)
-                                    }
-                                case 2: // medium
-                                    performer.perform(.levelChange, performanceTime: .default)
-                                default: // light
-                                    performer.perform(.alignment, performanceTime: .default)
-                                }
-                            }
-                            hoverPhase = NotchHoverInteraction.nextPhase(from: hoverPhase, event: .expandDelayElapsed)
-                            withAnimation(NotchAnimation.open) {
-                                appState.surface = .sessionList
-                                appState.cancelCompletionQueue()
-                                if appState.activeSessionId == nil {
-                                    appState.activeSessionId = appState.sessions.keys.sorted().first
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    // Reverse the prehover acknowledgement right away…
-                    withAnimation(NotchAnimation.hoverPrehover) {
-                        hoverPhase = NotchHoverInteraction.nextPhase(from: hoverPhase, event: .mouseExited)
-                    }
-                    // …and collapse an expanded panel after a grace delay so an
-                    // accidental mouse-out doesn't flicker it shut.
-                    hoverTimer?.invalidate()
-                    hoverTimer = Timer.scheduledTimer(withTimeInterval: NotchHoverInteraction.collapseDelay, repeats: false) { _ in
-                        Task { @MainActor in
-                            guard !isHovered else { return }
-                            hoverPhase = NotchHoverInteraction.nextPhase(from: hoverPhase, event: .collapseDelayElapsed)
-                            withAnimation(NotchAnimation.close) {
-                                appState.surface = .collapsed
-                            }
-                        }
-                    }
-                }
-            }
-            .onChange(of: appState.surface) { _, newSurface in
-                // The surface can change from outside the hover flow (auto-expand
-                // cards, click-to-close, …) — keep the phase from going stale.
-                if newSurface == .collapsed && !isHovered {
-                    hoverPhase = .collapsed
-                } else if newSurface.isExpanded && hoverPhase != .expanded {
-                    hoverPhase = .expanded
-                }
-            }
-            // Outside onHover on purpose: the hover region moves with the bar.
-            .offset(x: quotaReserve.shift + rightWingReserve / 2)
+            .onContinuousHover(perform: handleHover)
+            .offset(x: islandOffset)
 
             Spacer()
                 .allowsHitTesting(false)
@@ -592,7 +492,10 @@ struct NotchPanelView: View {
         .environment(\.sessionGroupingTabsRoom, SessionGroupingTabsLayout.room(
             panelWidth: panelWidth, notchWidth: notchW, hasNotch: hasNotch
         ))
-        .animation(NotchAnimation.open, value: appState.surface)
+        .animation(
+            reduceMotion ? nil : (appState.surface.isExpanded ? NotchAnimation.open : NotchAnimation.close),
+            value: appState.surface
+        )
     }
 }
 
@@ -1325,58 +1228,19 @@ private struct SessionGroupingTabs: View {
 
 private struct IdleIndicatorBar: View {
     let mascotSize: CGFloat
-    let compactWingWidth: CGFloat
     let notchW: CGFloat
     let notchHeight: CGFloat
     let hasNotch: Bool
-    let hovered: Bool
-    @ObservedObject private var l10n = L10n.shared
-    @AppStorage(SettingsKey.soundEnabled) private var soundEnabled = SettingsDefaults.soundEnabled
     @AppStorage(SettingsKey.defaultSource) private var defaultSource = SettingsDefaults.defaultSource
-    @StateObject private var quit = QuitConfirmation()
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 0) {
-            // Left: mascot
-            HStack(spacing: 6) {
-                MascotView(source: defaultSource, status: .idle, size: mascotSize)
-                    .opacity(hovered ? 0.9 : 0.5)
-            }
-            .padding(.leading, 6)
-
+            MascotView(source: defaultSource, status: .idle, size: mascotSize)
+                .opacity(0.5)
+                .padding(.leading, 6)
             Spacer(minLength: hasNotch ? notchW : 0)
-
-            // Right: expanded shows text + buttons, collapsed shows nothing
-            if hovered {
-                HStack(spacing: 8) {
-                    // Gives way to the quit pill: the hovered bar is only a
-                    // little wider than its buttons.
-                    if !quit.isArmed {
-                        Text("0")
-                            .font(.system(size: 13, weight: .bold, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.5))
-                    }
-
-                    HStack(spacing: 4) {
-                        NotchIconButton(icon: soundEnabled ? "speaker.wave.2" : "speaker.slash", tooltip: soundEnabled ? l10n["mute"] : l10n["enable_sound_tooltip"]) {
-                            soundEnabled.toggle()
-                        }
-                        NotchIconButton(icon: "gearshape", tooltip: l10n["settings"]) {
-                            SettingsWindowController.shared.show()
-                        }
-                        QuitConfirmButton(confirmation: quit)
-                    }
-                }
-                .padding(.trailing, 6)
-                .transition(.opacity)
-            }
         }
         .frame(height: notchHeight)
-        .animation(NotchAnimation.micro, value: hovered)
-        // The buttons go with the hover, and an armed pill with them
-        // (QuitConfirmButton cancels when it disappears).
-        .animation(reduceMotion ? nil : NotchAnimation.micro, value: quit.isArmed)
     }
 }
 

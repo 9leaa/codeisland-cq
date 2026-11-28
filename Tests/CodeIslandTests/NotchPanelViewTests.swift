@@ -223,37 +223,19 @@ final class NotchPanelViewTests: XCTestCase {
 
 }
 
-// MARK: - Hover phase state machine (PR #208)
+// MARK: - Notch hover regions
 
 final class NotchHoverInteractionTests: XCTestCase {
-    func testQuickPassThroughReversesPrehoverWithoutExpanding() {
-        var phase = NotchHoverInteraction.nextPhase(from: .collapsed, event: .mouseEntered)
-        XCTAssertEqual(phase, .prehover)
-
-        phase = NotchHoverInteraction.nextPhase(from: phase, event: .mouseExited)
-        XCTAssertEqual(phase, .collapsed)
-
-        // The stale expand timer firing after the mouse left must not expand.
-        phase = NotchHoverInteraction.nextPhase(from: phase, event: .expandDelayElapsed)
-        XCTAssertEqual(phase, .collapsed)
+    func testPhysicalNotchSeparatesTheImmediateAndDelayedWings() {
+        XCTAssertEqual(NotchHoverInteraction.zone(at: 39, center: 100, notchWidth: 120), .left)
+        XCTAssertEqual(NotchHoverInteraction.zone(at: 40, center: 100, notchWidth: 120), .center)
+        XCTAssertEqual(NotchHoverInteraction.zone(at: 159, center: 100, notchWidth: 120), .center)
+        XCTAssertEqual(NotchHoverInteraction.zone(at: 160, center: 100, notchWidth: 120), .right)
     }
 
-    func testDwellExpandsThenCollapsesAfterLeaveDelay() {
-        var phase = NotchHoverInteraction.nextPhase(from: .collapsed, event: .mouseEntered)
-        phase = NotchHoverInteraction.nextPhase(from: phase, event: .expandDelayElapsed)
-        XCTAssertEqual(phase, .expanded)
-
-        // Leaving alone doesn't collapse an expanded panel — the delay does.
-        phase = NotchHoverInteraction.nextPhase(from: phase, event: .mouseExited)
-        XCTAssertEqual(phase, .expanded)
-
-        phase = NotchHoverInteraction.nextPhase(from: phase, event: .collapseDelayElapsed)
-        XCTAssertEqual(phase, .collapsed)
-    }
-
-    func testCollapseDelayWhileNotExpandedIsANoOp() {
-        XCTAssertEqual(NotchHoverInteraction.nextPhase(from: .collapsed, event: .collapseDelayElapsed), .collapsed)
-        XCTAssertEqual(NotchHoverInteraction.nextPhase(from: .prehover, event: .collapseDelayElapsed), .prehover)
+    func testVirtualNotchSplitsAtTheCenter() {
+        XCTAssertEqual(NotchHoverInteraction.zone(at: 99, center: 100, notchWidth: 0), .left)
+        XCTAssertEqual(NotchHoverInteraction.zone(at: 100, center: 100, notchWidth: 0), .right)
     }
 
     func testWidthScaleSliderUsesOnePercentSteps() {

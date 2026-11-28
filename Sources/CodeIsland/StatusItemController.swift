@@ -24,8 +24,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     func startObserving(refreshQuotas: Bool = true) {
         guard statusItem == nil else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = Self.menuBarIcon()
-        item.button?.imagePosition = .imageLeading
         item.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         item.button?.title = QuotaSnapshot.menuTitle(snapshots)
         item.button?.toolTip = chinese ? "5 小时剩余 · Codex、Claude、Gemini" : "5-hour remaining · Codex, Claude, Gemini"
@@ -154,40 +152,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         UserDefaults.standard.set(sender.tag, forKey: Self.intervalKey)
         scheduleRefresh()
         rebuildMenu()
-    }
-
-    /// Menu-bar art is a *template* image by macOS convention (#313): alpha-only
-    /// artwork that AppKit tints itself, so it tracks light/dark, the menu bar's
-    /// own tint over a wallpaper, and the pressed/highlighted state. The
-    /// full-colour app icon can do none of that and reads as a foreign sticker
-    /// next to every system item.
-    ///
-    /// The mark is the island itself — a pill with the mascot's two eyes knocked
-    /// out, which still resolves at 18pt where a scaled-down app icon turns to mush.
-    static func menuBarIcon() -> NSImage {
-        let size = NSSize(width: 18, height: 18)
-        let image = NSImage(size: size, flipped: false) { _ in
-            guard let ctx = NSGraphicsContext.current else { return false }
-            let pill = NSRect(x: 1.5, y: 5, width: 15, height: 8)
-            NSColor.black.setFill()
-            NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
-
-            ctx.saveGraphicsState()
-            ctx.compositingOperation = .destinationOut
-            let eye = CGFloat(2.6)
-            for dx in [-3.7, 1.1] as [CGFloat] {
-                NSBezierPath(ovalIn: NSRect(
-                    x: pill.midX + dx,
-                    y: pill.midY - eye / 2,
-                    width: eye,
-                    height: eye
-                )).fill()
-            }
-            ctx.restoreGraphicsState()
-            return true
-        }
-        image.isTemplate = true
-        return image
     }
 
     @objc private func openSettings() {
