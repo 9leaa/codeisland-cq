@@ -130,52 +130,55 @@ enum SessionDiscovery {
         }
     }
 
-    static func findDiscoveredSessions() -> [DiscoveredSession] {
+    static func findDiscoveredSessions(sources: Set<String>? = nil) -> [DiscoveredSession] {
+        func shouldScan(_ source: String) -> Bool {
+            (sources?.contains(source) ?? true) && ConfigInstaller.isEnabled(source: source)
+        }
         let candidatePids = ProcessTable.allProcessIds()
         var discovered: [DiscoveredSession] = []
-        if ConfigInstaller.isEnabled(source: "claude") {
+        if shouldScan("claude") {
             discovered.append(contentsOf: ClaudeDiscovery.findActiveClaudeSessions(candidatePids: candidatePids))
         }
-        if ConfigInstaller.isEnabled(source: "codex") {
+        if shouldScan("codex") {
             discovered.append(contentsOf: CodexDiscovery.findActiveCodexSessions(candidatePids: candidatePids))
         }
-        if ConfigInstaller.isEnabled(source: "gemini") {
+        if shouldScan("gemini") {
             discovered.append(contentsOf: GeminiDiscovery.findActiveGeminiSessions(candidatePids: candidatePids))
         }
-        if ConfigInstaller.isEnabled(source: "qoder") {
+        if shouldScan("qoder") {
             discovered.append(contentsOf: FlatStoreDiscovery.findActiveQoderSessions(candidatePids: candidatePids))
         }
-        if ConfigInstaller.isEnabled(source: "codebuddy") {
+        if shouldScan("codebuddy") {
             discovered.append(contentsOf: FlatStoreDiscovery.findActiveCodeBuddySessions(candidatePids: candidatePids))
         }
-        if ConfigInstaller.isEnabled(source: "droid") {
+        if shouldScan("droid") {
             discovered.append(contentsOf: FlatStoreDiscovery.findActiveFactorySessions(candidatePids: candidatePids))
         }
-        if ConfigInstaller.isEnabled(source: "cursor") {
+        if shouldScan("cursor") {
             discovered.append(contentsOf: CursorDiscovery.findActiveCursorSessions(candidatePids: candidatePids))
         }
-        if ConfigInstaller.isEnabled(source: "copilot") {
+        if shouldScan("copilot") {
             discovered.append(contentsOf: CopilotDiscovery.findActiveCopilotSessions(candidatePids: candidatePids))
         }
-        if ConfigInstaller.isEnabled(source: "opencode") {
+        if shouldScan("opencode") {
             discovered.append(contentsOf: OpenCodeDiscovery.findActiveOpenCodeSessions(candidatePids: candidatePids))
         }
-        if ConfigInstaller.isEnabled(source: "mimo") {
+        if shouldScan("mimo") {
             discovered.append(contentsOf: OpenCodeDiscovery.findActiveMimoSessions(candidatePids: candidatePids))
         }
-        if ConfigInstaller.isEnabled(source: "kimi") {
+        if shouldScan("kimi") {
             discovered.append(contentsOf: KimiDiscovery.findActiveKimiSessions(candidatePids: candidatePids))
         }
-        if ConfigInstaller.isEnabled(source: "grok") {
+        if shouldScan("grok") {
             discovered.append(contentsOf: GrokDiscovery.findActiveGrokSessions(candidatePids: candidatePids))
         }
-        if ConfigInstaller.isEnabled(source: "cline") {
+        if shouldScan("cline") {
             discovered.append(contentsOf: ClineDiscovery.findActiveClineSessions(candidatePids: candidatePids))
         }
         return discovered
     }
 
-    static func discoveryWatchRoots() -> [String] {
+    static func discoveryWatchRoots() -> [DiscoveryWatchRoot] {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let candidates: [(String, String)] = [
             ("claude", ClaudeConfigPaths.projectsDir()),
@@ -195,23 +198,14 @@ enum SessionDiscovery {
             ("kimi", "\(home)/.kimi/sessions"),
             ("grok", "\(ConfigInstaller.grokHome())/sessions"),
         ]
-        let fm = FileManager.default
-        // By identity: an extra dir that is a primary one under another
-        // spelling (symlink, case) must not be watched twice.
-        var seenRoots = Set<String>()
-        var roots = (candidates + extraConfigDirWatchRoots()).compactMap { source, path -> String? in
-            guard ConfigInstaller.isEnabled(source: source), fm.fileExists(atPath: path),
-                  seenRoots.insert(ExtraConfigDirs.identity(of: path)).inserted else { return nil }
-            return path
+        let clineBase = ClineDiscovery.clineStorageRoot()
+        let clineCandidates = [("cline", "\(clineBase)/state"), ("cline", "\(clineBase)/tasks")]
+        return (candidates + extraConfigDirWatchRoots() + clineCandidates).compactMap { source, path in
+            guard ConfigInstaller.isEnabled(source: source),
+                  let resolvedPath = realpath(path, nil) else { return nil }
+            defer { free(resolvedPath) }
+            return DiscoveryWatchRoot(source: source, path: String(cString: resolvedPath))
         }
-        if ConfigInstaller.isEnabled(source: "cline") {
-            let clineBase = ClineDiscovery.clineStorageRoot()
-            for sub in ["state", "tasks"] {
-                let p = "\(clineBase)/\(sub)"
-                if fm.fileExists(atPath: p) { roots.append(p) }
-            }
-        }
-        return roots
     }
 
     static func isSubagentWorktree(_ cwd: String) -> Bool {

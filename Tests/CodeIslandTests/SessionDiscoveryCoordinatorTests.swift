@@ -1,4 +1,5 @@
 import XCTest
+import CoreServices
 @testable import CodeIsland
 @testable import CodeIslandCore
 
@@ -11,13 +12,38 @@ final class SessionDiscoveryCoordinatorTests: XCTestCase {
     /// ran and the most that ran at once.
     private func gatedScanners(_ scans: ScanCounter, gates: [ScanGate]) -> SessionDiscoveryCoordinator.Scanners {
         var scanners = SessionDiscoveryCoordinator.Scanners.inert
-        scanners.sessions = {
+        scanners.sessions = { _ in
             let n = scans.begin()
             gates[min(n, gates.count) - 1].wait()
             scans.end()
             return []
         }
         return scanners
+    }
+
+    func testFilesystemEventsSelectOnlyAffectedSources() {
+        let roots = [
+            DiscoveryWatchRoot(source: "codex", path: "/stores/codex"),
+            DiscoveryWatchRoot(source: "claude", path: "/stores/claude"),
+        ]
+        let codex = "/stores/codex/rollout.jsonl"
+        XCTAssertEqual(DiscoveryScanScope.forEvents(paths: [codex, codex], flags: [0, 0], roots: roots),
+                       .sources(["codex"]))
+        XCTAssertEqual(DiscoveryScanScope.forEvents(paths: [codex, "/stores/claude"], flags: [0, 0], roots: roots),
+                       .sources(["codex", "claude"]))
+        XCTAssertEqual(DiscoveryScanScope.forEvents(paths: [codex, "/stores/codex-backup"], flags: [0, 0], roots: roots),
+                       .all)
+        XCTAssertEqual(DiscoveryScanScope.forEvents(
+            paths: [codex], flags: [FSEventStreamEventFlags(kFSEventStreamEventFlagKernelDropped)], roots: roots
+        ), .all)
+    }
+
+    func testPendingScopesMergeWithoutLosingAFullScan() {
+        let codex = DiscoveryScanScope.sources(["codex"])
+        let claude = DiscoveryScanScope.sources(["claude"])
+        XCTAssertEqual(codex.merging(claude), .sources(["codex", "claude"]))
+        XCTAssertEqual(codex.merging(.all), .all)
+        XCTAssertEqual(DiscoveryScanScope.all.merging(claude), .all)
     }
 
     func testRequestsDuringAScanCollapseIntoOneRescan() async throws {
@@ -96,7 +122,7 @@ final class SessionDiscoveryCoordinatorTests: XCTestCase {
     func testNothingStartsAfterStopUntilStart() async throws {
         let scans = ScanCounter()
         var scanners = SessionDiscoveryCoordinator.Scanners.inert
-        scanners.sessions = { scans.begin(); scans.end(); return [] }
+        scanners.sessions = { _ in scans.begin(); scans.end(); return [] }
         scanners.codexDesktopSessions = { scans.begin(); scans.end(); return [] }
         let coordinator = SessionDiscoveryCoordinator(scanners: scanners)
         var landed = 0

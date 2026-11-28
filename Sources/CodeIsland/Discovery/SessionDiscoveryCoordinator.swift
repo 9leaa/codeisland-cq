@@ -5,14 +5,53 @@ import CodeIslandCore
 
 private let log = Logger(subsystem: "com.codeisland", category: "AppState")
 
+struct DiscoveryWatchRoot: Sendable {
+    let source: String
+    let path: String
+}
+
+enum DiscoveryScanScope: Equatable, Sendable {
+    case all
+    case sources(Set<String>)
+
+    func merging(_ other: Self) -> Self {
+        switch (self, other) {
+        case let (.sources(lhs), .sources(rhs)): return .sources(lhs.union(rhs))
+        default: return .all
+        }
+    }
+
+    static func forEvents(paths: [String], flags: [FSEventStreamEventFlags], roots: [DiscoveryWatchRoot]) -> Self {
+        let rescanFlags = FSEventStreamEventFlags(
+            kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped
+                | kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagRootChanged
+                | kFSEventStreamEventFlagEventIdsWrapped
+        )
+        if flags.contains(where: { $0 & rescanFlags != 0 }) { return .all }
+
+        var sources: Set<String> = []
+        for path in paths {
+            let matches = roots.filter { path == $0.path || path.hasPrefix($0.path + "/") }
+            guard !matches.isEmpty else { return .all }
+            sources.formUnion(matches.map(\.source))
+        }
+        return sources.isEmpty ? .all : .sources(sources)
+    }
+}
+
 /// FSEventStream context target. Callbacks hold an unretained pointer to this
 /// box (not the coordinator), and reach the owner only through `weak`, so
 /// queued main-queue deliveries stay safe if the coordinator tears down off
 /// the main actor.
 private final class ProjectsWatcherBox: @unchecked Sendable {
     weak var coordinator: SessionDiscoveryCoordinator?
+    private let roots: [DiscoveryWatchRoot]
     private let lock = NSLock()
     private var cancelled = false
+
+    init(roots: [DiscoveryWatchRoot]) {
+        self.roots = roots
+    }
 
     func cancel() {
         lock.lock()
@@ -20,12 +59,12 @@ private final class ProjectsWatcherBox: @unchecked Sendable {
         lock.unlock()
     }
 
-    func handleChange() {
+    func handleChange(paths: [String], flags: [FSEventStreamEventFlags]) {
         lock.lock()
         let isCancelled = cancelled
         lock.unlock()
         guard !isCancelled else { return }
-        coordinator?.handleProjectsDirChange()
+        coordinator?.handleProjectsDirChange(DiscoveryScanScope.forEvents(paths: paths, flags: flags, roots: roots))
     }
 }
 
@@ -42,17 +81,22 @@ final class SessionDiscoveryCoordinator {
     /// reaper — on one of the user's real CLIs. A test process reads nothing
     /// (`inert`) unless a test installs a scanner.
     struct Scanners: Sendable {
-        /// The full scan, over every enabled source.
-        var sessions: @Sendable () -> [DiscoveredSession]
+        /// Scan all enabled sources or just the sources whose stores changed.
+        var sessions: @Sendable (DiscoveryScanScope) -> [DiscoveredSession]
         /// Codex Desktop threads from Codex's state database.
         var codexDesktopSessions: @Sendable () -> [DiscoveredSession]
         /// The Cursor Agent Task index: a walk of `~/.cursor/projects`.
         var cursorSubagentIndex: @Sendable () -> CursorSubagentTranscriptIndex
         /// The session stores the watcher follows (none: no watcher).
-        var watchRoots: @Sendable () -> [String]
+        var watchRoots: @Sendable () -> [DiscoveryWatchRoot]
 
         static let live = Scanners(
-            sessions: { SessionDiscovery.findDiscoveredSessions() },
+            sessions: { scope in
+                switch scope {
+                case .all: return SessionDiscovery.findDiscoveredSessions()
+                case .sources(let sources): return SessionDiscovery.findDiscoveredSessions(sources: sources)
+                }
+            },
             codexDesktopSessions: {
                 ConfigInstaller.isEnabled(source: "codex")
                     ? CodexDiscovery.findRecentCodexDesktopSessions()
@@ -65,7 +109,7 @@ final class SessionDiscoveryCoordinator {
         )
 
         static let inert = Scanners(
-            sessions: { [] },
+            sessions: { _ in [] },
             codexDesktopSessions: { [] },
             cursorSubagentIndex: { CursorSubagentTranscriptIndex(pathsBySessionId: [:], builtAt: Date()) },
             watchRoots: { [] }
@@ -84,7 +128,7 @@ final class SessionDiscoveryCoordinator {
     nonisolated(unsafe) private var fsEventStream: FSEventStreamRef?
     nonisolated(unsafe) private var projectsWatcherBox: ProjectsWatcherBox?
     nonisolated(unsafe) private var scanTask: Task<Void, Never>?
-    private var pendingRescan = false
+    private var pendingRescan: DiscoveryScanScope?
     nonisolated(unsafe) private var codexDesktopScanTask: Task<Void, Never>?
     private var lastCodexDesktopPollAt: Date?
     /// Bumped by `stop()`: a scan from before it lands dropped, and leaves
@@ -110,24 +154,23 @@ final class SessionDiscoveryCoordinator {
     /// from creation; this resumes it after `stop()`.
     func start() {
         isStopped = false
-        requestScan()
         startProjectsWatcher()
+        requestScan()
     }
 
-    /// Scan every enabled source; a request made while a scan runs is
-    /// coalesced into one rescan after it.
-    func requestScan() {
+    /// Merge requests made during a scan into one follow-up scan.
+    func requestScan(_ scope: DiscoveryScanScope = .all) {
         guard !isStopped else { return }
         if scanTask != nil {
-            pendingRescan = true
+            pendingRescan = pendingRescan?.merging(scope) ?? scope
             return
         }
 
-        pendingRescan = false
+        pendingRescan = nil
         let scan = scanners.sessions
         let generation = self.generation
         scanTask = Task.detached { [weak self] in
-            let discovered = scan()
+            let discovered = scan(scope)
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self, self.generation == generation else { return }
@@ -137,9 +180,8 @@ final class SessionDiscoveryCoordinator {
                 }
                 self.onDiscovered(discovered)
                 self.scanTask = nil
-                if self.pendingRescan {
-                    self.pendingRescan = false
-                    self.requestScan()
+                if let pendingRescan = self.pendingRescan {
+                    self.requestScan(pendingRescan)
                 }
             }
         }
@@ -207,7 +249,8 @@ final class SessionDiscoveryCoordinator {
         let watchRoots = scanners.watchRoots()
         guard !watchRoots.isEmpty else { return }
 
-        let box = ProjectsWatcherBox()
+        let paths = Set(watchRoots.map(\.path)).sorted()
+        let box = ProjectsWatcherBox(roots: watchRoots)
         box.coordinator = self
 
         var context = FSEventStreamContext()
@@ -218,19 +261,24 @@ final class SessionDiscoveryCoordinator {
 
         let stream = FSEventStreamCreate(
             nil,
-            { (_, info, _, _, _, _) in
-                guard let info = info else { return }
+            { (_, info, count, rawPaths, flags, _) in
+                guard let info else { return }
                 let box = Unmanaged<ProjectsWatcherBox>.fromOpaque(info).takeUnretainedValue()
-                box.handleChange()
+                let paths = unsafeBitCast(rawPaths, to: NSArray.self)
+                box.handleChange(
+                    paths: paths as? [String] ?? [],
+                    flags: Array(UnsafeBufferPointer(start: flags, count: count))
+                )
             },
             &context,
-            watchRoots as CFArray,
+            paths as CFArray,
             FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
             2.0,  // 2-second latency (coalesces rapid writes)
             FSEventStreamCreateFlags(
                 kFSEventStreamCreateFlagUseCFTypes
                     | kFSEventStreamCreateFlagNoDefer
                     | kFSEventStreamCreateFlagFileEvents
+                    | kFSEventStreamCreateFlagWatchRoot
             )
         )
 
@@ -239,7 +287,7 @@ final class SessionDiscoveryCoordinator {
         FSEventStreamStart(stream)
         self.projectsWatcherBox = box
         self.fsEventStream = stream
-        log.info("Discovery watcher started on \(watchRoots.joined(separator: ", "))")
+        log.info("Discovery watcher started on \(paths.joined(separator: ", "))")
     }
 
     /// Re-arm the watcher after the watched roots changed, and rescan at once
@@ -260,21 +308,21 @@ final class SessionDiscoveryCoordinator {
         tearDownProjectsWatcher()
         scanTask?.cancel()
         scanTask = nil
-        pendingRescan = false
+        pendingRescan = nil
         codexDesktopScanTask?.cancel()
         codexDesktopScanTask = nil
         lastCodexDesktopPollAt = nil
     }
 
     /// Called by FSEventStream when a known session-store directory changes.
-    nonisolated fileprivate func handleProjectsDirChange() {
+    nonisolated fileprivate func handleProjectsDirChange(_ scope: DiscoveryScanScope) {
         Task { @MainActor [weak self] in
             guard let self = self else { return }
             // FSEvents already coalesces writes with a two-second latency, and
             // requestScan() coalesces events that arrive during a scan.
             // Dropping events in an additional time window can miss the final
             // lifecycle write and leave the island showing stale state.
-            self.requestScan()
+            self.requestScan(scope)
         }
     }
 

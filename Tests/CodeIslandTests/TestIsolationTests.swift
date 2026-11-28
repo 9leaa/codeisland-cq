@@ -51,9 +51,9 @@ final class TestIsolationTests: XCTestCase {
     func testDiscoveryScansNoRealProcessesOrSessionStores() {
         // An AppState's discovery gets the inert scanners in a test process.
         let scanners = AppState().discovery.scanners
-        XCTAssertEqual(scanners.sessions().count, 0)
+        XCTAssertEqual(scanners.sessions(.all).count, 0)
         XCTAssertEqual(scanners.codexDesktopSessions().count, 0)
-        XCTAssertEqual(scanners.watchRoots(), [], "no watcher on the real session stores")
+        XCTAssertTrue(scanners.watchRoots().isEmpty, "no watcher on the real session stores")
     }
 
     @MainActor
