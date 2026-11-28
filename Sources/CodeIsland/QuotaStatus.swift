@@ -18,6 +18,12 @@ struct QuotaSnapshot: Decodable, Sendable {
 
     static let order = [("codex", "Codex"), ("claude", "Claude"), ("gemini", "Gemini")]
 
+    var resetCardSummary: (total: Int, expirations: [Date])? {
+        let dates = resetCreditExpiresAt.compactMap(Self.date).sorted()
+        guard let total = resetCredits ?? (dates.isEmpty ? nil : dates.count), total >= 0 else { return nil }
+        return (total, Array(dates.prefix(min(3, total))))
+    }
+
     static func menuTitle(_ snapshots: [Self]) -> String {
         order.map { id, _ in
             let snapshot = snapshots.first { $0.provider == id && $0.status == "ok" }

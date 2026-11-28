@@ -1,7 +1,8 @@
 import AppKit
+import SwiftUI
 
 @MainActor
-final class StatusItemController: NSObject, NSMenuDelegate {
+final class StatusItemController: NSObject, NSPopoverDelegate {
     static let shared = StatusItemController()
 
     private static let intervals = [30, 60, 300, 900]
@@ -9,10 +10,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     private var statusItem: NSStatusItem?
     private let menu = NSMenu()
+    private let popover = NSPopover()
     private var snapshots: [QuotaSnapshot] = []
     private var refreshTask: Task<Void, Never>?
     private var refreshTimer: Timer?
-    private var failed = false
 
     private var chinese: Bool { L10n.shared.effectiveLanguage.hasPrefix("zh") }
 
@@ -26,11 +27,17 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         item.button?.title = QuotaSnapshot.menuTitle(snapshots)
-        item.button?.toolTip = chinese ? "5 小时剩余 · Codex、Claude、Gemini" : "5-hour remaining · Codex, Claude, Gemini"
-        item.menu = menu
-        menu.delegate = self
+        item.button?.toolTip = chinese
+            ? "5 小时剩余 · Codex、Claude、Gemini\n右键打开刷新与设置"
+            : "5-hour remaining · Codex, Claude, Gemini\nRight-click for refresh and settings"
+        item.button?.target = self
+        item.button?.action = #selector(statusItemPressed(_:))
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        popover.behavior = .transient
+        popover.animates = false
+        popover.appearance = NSAppearance(named: .darkAqua)
+        popover.delegate = self
         statusItem = item
-        rebuildMenu()
         if refreshQuotas {
             scheduleRefresh()
             refreshQuotasNow()
@@ -53,20 +60,44 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             switch result {
             case .success(let values):
                 snapshots = values
-                failed = false
             case .failure:
                 snapshots = []
-                failed = true
             }
             statusItem?.button?.title = QuotaSnapshot.menuTitle(snapshots)
             refreshTask = nil
-            rebuildMenu()
+            if popover.isShown { updatePopover() }
         }
-        rebuildMenu()
     }
 
-    func menuWillOpen(_ menu: NSMenu) {
-        rebuildMenu()
+    @objc private func statusItemPressed(_ sender: NSStatusBarButton) {
+        let event = NSApp.currentEvent
+        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
+            popover.performClose(nil)
+            rebuildMenu()
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY), in: sender)
+        } else if popover.isShown {
+            popover.performClose(nil)
+        } else {
+            updatePopover()
+            popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+        }
+    }
+
+    private func updatePopover() {
+        let view = QuotaPopoverView(snapshots: snapshots, chinese: chinese)
+        let hosting: NSHostingController<QuotaPopoverView>
+        if let existing = popover.contentViewController as? NSHostingController<QuotaPopoverView> {
+            hosting = existing
+            hosting.rootView = view
+        } else {
+            hosting = NSHostingController(rootView: view)
+            popover.contentViewController = hosting
+        }
+        popover.contentSize = hosting.sizeThatFits(in: NSSize(width: QuotaPopoverView.width, height: 600))
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        popover.contentViewController = nil
     }
 
     private func rebuildMenu() {
@@ -78,38 +109,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         )
         refresh.isEnabled = refreshTask == nil
         menu.addItem(refresh)
-        if failed {
-            addLabel(chinese ? "额度服务暂不可用" : "Quota service unavailable")
-        }
-
-        for (id, name) in QuotaSnapshot.order {
-            menu.addItem(.separator())
-            let snapshot = snapshots.first { $0.provider == id }
-            let heading = NSMenuItem(title: name + (snapshot?.plan.map { " · " + $0 } ?? ""), action: nil, keyEquivalent: "")
-            heading.attributedTitle = NSAttributedString(string: heading.title, attributes: [
-                .font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize),
-            ])
-            menu.addItem(heading)
-            addWindow(chinese ? "5 小时" : "5 hours", snapshot?.shortWindow)
-            addWindow(chinese ? "一周" : "Weekly", snapshot?.weeklyWindow)
-            if let snapshot, snapshot.status != "ok", let message = snapshot.message {
-                addLabel(message, indent: 1)
-            }
-            if id == "codex", let snapshot, snapshot.status == "ok" {
-                let count = snapshot.resetCredits ?? (snapshot.resetCreditExpiresAt.isEmpty ? nil : snapshot.resetCreditExpiresAt.count)
-                let quantity = count.map(String.init) ?? (chinese ? "未知" : "unknown")
-                addLabel(chinese ? "重置卡 · \(quantity)" : "Reset cards · \(quantity)", indent: 1)
-                for expiration in snapshot.resetCreditExpiresAt.compactMap(QuotaSnapshot.date).sorted() {
-                    let date = expiration.formatted(date: .abbreviated, time: .shortened)
-                    addLabel(chinese ? "到期 · \(date)" : "Expires · \(date)", indent: 2)
-                }
-            }
-        }
-        if let updated = snapshots.compactMap({ QuotaSnapshot.date($0.updatedAt) }).max() {
-            menu.addItem(.separator())
-            let time = updated.formatted(date: .omitted, time: .shortened)
-            addLabel(chinese ? "更新于 \(time)" : "Updated at \(time)")
-        }
         menu.addItem(.separator())
         let intervalItem = NSMenuItem(title: chinese ? "刷新间隔" : "Refresh interval", action: nil, keyEquivalent: "")
         let intervals = NSMenu()
@@ -128,20 +127,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         menu.addItem(action(L10n.shared["quit"], #selector(quitApp)))
     }
 
-    private func addWindow(_ label: String, _ window: QuotaSnapshot.Window?) {
-        let percentage = QuotaSnapshot.percentage(window?.remainingPercent)
-        let time = QuotaSnapshot.date(window?.resetsAt)?.formatted(date: .abbreviated, time: .shortened)
-        let reset = time.map { chinese ? " · \($0) 重置" : " · resets \($0)" } ?? ""
-        addLabel("\(label) · \(percentage)\(reset)", indent: 1)
-    }
-
-    private func addLabel(_ title: String, indent: Int = 0) {
-        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        item.indentationLevel = indent
-        item.isEnabled = false
-        menu.addItem(item)
-    }
-
     private func action(_ title: String, _ selector: Selector) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
         item.target = self
@@ -151,7 +136,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     @objc private func setRefreshInterval(_ sender: NSMenuItem) {
         UserDefaults.standard.set(sender.tag, forKey: Self.intervalKey)
         scheduleRefresh()
-        rebuildMenu()
     }
 
     @objc private func openSettings() {
