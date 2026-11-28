@@ -19,6 +19,7 @@ struct MascotView: View {
     let source: String
     let status: MascotAgentStatus
     var size: CGFloat = 27
+    var animates = true
     @AppStorage(SettingsKey.mascotSpeed) private var speedPct = SettingsDefaults.mascotSpeed
     @ObservedObject private var animationGate = MascotAnimationGate.shared
 
@@ -82,7 +83,7 @@ struct MascotView: View {
             }
         }
         .environment(\.mascotSpeed, Double(speedPct) / 100.0)
-        .environment(\.mascotAnimationsActive, animationGate.animationsActive)
+        .environment(\.mascotAnimationsActive, animates && animationGate.animationsActive)
         .environment(\.mascotAnimationEpoch, animationGate.epoch)
     }
 }

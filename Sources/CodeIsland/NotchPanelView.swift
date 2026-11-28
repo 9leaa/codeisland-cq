@@ -339,7 +339,7 @@ struct NotchPanelView: View {
                                 onDeny: { appState.denyPermission(expectedSessionId: sid) },
                                 onDismiss: { appState.dismissPermissionPrompt(expectedSessionId: sid) }
                             )
-                            .transition(.blurFade.combined(with: .scale(scale: 0.96, anchor: .top)))
+                            .transition(.opacity)
                         }
                     case .questionCard(let sid):
                         let session = appState.sessions[sid]
@@ -368,7 +368,7 @@ struct NotchPanelView: View {
                             // card's @State — answers, selection and typed text
                             // included. (#333)
                             .id(q.id)
-                            .transition(.blurFade.combined(with: .scale(scale: 0.96, anchor: .top)))
+                            .transition(.opacity)
                         } else if let preview = appState.previewQuestionPayload {
                             QuestionBar(
                                 question: preview.question,
@@ -388,11 +388,11 @@ struct NotchPanelView: View {
                                 onSkip: { },
                                 onDismiss: { }
                             )
-                            .transition(.blurFade.combined(with: .scale(scale: 0.96, anchor: .top)))
+                            .transition(.opacity)
                         }
                     case .completionCard:
                         SessionListView(appState: appState, onlySessionId: appState.justCompletedSessionId)
-                            .transition(.blurFade.combined(with: .move(edge: .top)))
+                            .transition(.opacity)
                     case .sessionList:
                         VStack(spacing: 0) {
                             // Only what is still removable as it was when the
@@ -4205,7 +4205,7 @@ private struct SessionCard: View {
     /// Character + subagent icons.
     private var mascotColumn: some View {
         VStack(spacing: 3) {
-            MascotView(source: session.mascotSource, status: session.status, size: 32)
+            MascotView(source: session.mascotSource, status: session.status, size: 32, animates: false)
             if showAgentDetails && !session.subagents.isEmpty {
                 let sorted = session.subagents.values.sorted { $0.startTime < $1.startTime }
                 // Grid: 4 per row, 8px icons
@@ -4308,18 +4308,14 @@ private struct SessionCard: View {
             HStack(alignment: .center, spacing: 6) {
                 SessionToolChip(tool: tool, color: cardStatus.color, fontSize: fontSize)
                 if let detail = session.toolDescription, !detail.isEmpty {
-                    MorphText(
-                        text: detail,
-                        font: .system(size: fontSize, design: .monospaced),
-                        color: .white.opacity(0.75),
-                        streamsRapidly: SessionSnapshot.rapidStreamingSources
-                            .contains(session.source)
-                    )
-                    .truncationMode(.tail)
+                    Text(detail)
+                        .font(.system(size: fontSize, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .truncationMode(.tail)
                 }
             }
         case .thinking:
-            TypingIndicator(fontSize: fontSize, label: L10n.shared["typing_thinking"])
+            SessionThinkingLabel(fontSize: fontSize)
         }
     }
 
@@ -4492,7 +4488,7 @@ private struct SessionCard: View {
         let expands = compactExpands
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                MascotView(source: session.mascotSource, status: session.status, size: 18)
+                MascotView(source: session.mascotSource, status: session.status, size: 18, animates: false)
                     .frame(width: 22)
                 Text(session.headline(showProjectName: showProjectName).text)
                     .font(.system(size: fontSize, weight: .bold, design: .monospaced))
@@ -4552,7 +4548,7 @@ private struct SessionCard: View {
             if let prompt = session.lastUserPrompt {
                 SessionGlyphLine(kind: .prompt, text: prompt, fontSize: max(10, fontSize - 1))
             } else if liveRow == .thinking {
-                TypingIndicator(fontSize: max(10, fontSize - 1), label: L10n.shared["typing_thinking"])
+                SessionThinkingLabel(fontSize: max(10, fontSize - 1))
             }
         } else if showSessionRecap, let recap = session.visibleRecap {
             // Written after the reply, as a summary of where things stand.
@@ -5440,6 +5436,16 @@ private extension View {
         } else {
             self
         }
+    }
+}
+
+private struct SessionThinkingLabel: View {
+    let fontSize: CGFloat
+
+    var body: some View {
+        Text(L10n.shared["typing_thinking"])
+            .font(.system(size: fontSize, design: .monospaced))
+            .foregroundStyle(.white.opacity(0.72))
     }
 }
 
