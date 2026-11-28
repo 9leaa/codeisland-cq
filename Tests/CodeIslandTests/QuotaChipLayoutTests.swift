@@ -5,9 +5,9 @@ import XCTest
 import CodeIslandCore
 
 final class QuotaChipLayoutTests: XCTestCase {
-    // 14" MacBook Pro-ish: 27pt mascot → 41pt wings, ~185pt notch.
-    private let mascot: CGFloat = 27
-    private var wing: CGFloat { mascot + 14 }
+    // 18pt icon and 28pt wings, with a ~185pt hardware notch.
+    private let mascot: CGFloat = 18
+    private var wing: CGFloat { mascot + 10 }
     private let notch: CGFloat = 185
 
     /// Lays the collapsed bar out the way the view does — centred on the notch,
@@ -38,14 +38,14 @@ final class QuotaChipLayoutTests: XCTestCase {
     }
 
     func testReserveIsOnlyTheMissingWidth() {
-        // Needed: 6 + 27 + 6 + 90 + 4 = 133; room: 41 + 45/2 = 63.5 → 69.5 short.
+        // Needed: 4 + 18 + 4 + 90 + 4 = 120; room: 28 + 45/2 = 50.5 → 69.5 short.
         let r = QuotaChipLayout.reserve(chipWidth: 90, mascotSize: mascot, wing: wing, statusExtra: 45, hasNotch: true)
         XCTAssertEqual(r.extraWidth, 69.5, accuracy: 0.001)
         XCTAssertEqual(r.shift, -34.75, accuracy: 0.001)
     }
 
     func testChipThatFitsChangesNothing() {
-        // Needed: 6 + 27 + 6 + 10 + 4 = 53; room: 41 + 40/2 = 61.
+        // Needed: 4 + 18 + 4 + 10 + 4 = 40; room: 28 + 40/2 = 48.
         XCTAssertEqual(
             QuotaChipLayout.reserve(chipWidth: 10, mascotSize: mascot, wing: wing, statusExtra: 40, hasNotch: true),
             .none

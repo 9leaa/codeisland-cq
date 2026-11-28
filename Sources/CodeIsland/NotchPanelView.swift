@@ -107,11 +107,9 @@ struct NotchPanelView: View {
         )
     }
 
-    /// Mascot size — fits within the menu bar height
-    private var mascotSize: CGFloat { min(27, notchHeight - 6) }
-
-    /// Minimum wing width needed to display compact bar content
-    private var compactWingWidth: CGFloat { mascotSize + 14 }
+    /// Base room for the icon and a small clearance on each side.
+    private var compactIconSize: CGFloat { min(18, notchHeight - 6) }
+    private var compactWingWidth: CGFloat { compactIconSize + 10 }
 
     /// Effective island width — on notched screens the scale can only widen past the notch.
     private var effectiveNotchW: CGFloat {
@@ -152,10 +150,9 @@ struct NotchPanelView: View {
 
     /// Status and tool-status reserves, split evenly between the two wings.
     private var collapsedStatusExtra: CGFloat {
-        let extra: CGFloat = appState.status == .idle ? 0 : 20
-        // Reserve space for tool status — proportional to screen width
-        let toolExtra: CGFloat = displayedToolStatus ? (hasNotch ? screenWidth * 0.03 : screenWidth * 0.04) : 0
-        return extra + toolExtra
+        let sid = appState.rotatingSessionId ?? appState.activeSessionId
+        guard displayedToolStatus, let sid, appState.sessions[sid]?.currentTool != nil else { return 0 }
+        return hasNotch ? screenWidth * 0.03 : screenWidth * 0.04
     }
 
     /// Room for the plan-limit chip in the collapsed bar; `.none` whenever the
@@ -168,7 +165,7 @@ struct NotchPanelView: View {
         let chipWidth = quotaChipWidth > 0 ? quotaChipWidth : QuotaChip.estimatedWidth(for: limit)
         return QuotaChipLayout.reserve(
             chipWidth: chipWidth,
-            mascotSize: mascotSize,
+            mascotSize: compactIconSize,
             wing: compactWingWidth,
             statusExtra: collapsedStatusExtra,
             hasNotch: hasNotch,
@@ -277,7 +274,7 @@ struct NotchPanelView: View {
                 if showBar || shouldShowExpanded {
                     // Active: compact bar — wider version when expanded
                     HStack(spacing: 0) {
-                        CompactLeftWing(appState: appState, expanded: shouldShowExpanded, mascotSize: mascotSize, hasNotch: hasNotch, showToolStatus: showToolStatus)
+                        CompactLeftWing(appState: appState, expanded: shouldShowExpanded, iconSize: compactIconSize, notchHeight: notchHeight, hasNotch: hasNotch, showToolStatus: showToolStatus)
                         if hasNotch && !shouldShowExpanded {
                             Spacer(minLength: effectiveNotchW)
                         } else if !shouldShowExpanded && showToolStatus {
@@ -301,7 +298,7 @@ struct NotchPanelView: View {
                     .onPreferenceChange(CompactRightWingWidthKey.self) { if $0 > 0 { rightWingWidth = $0 } }
                 } else if showIdleIndicator {
                     IdleIndicatorBar(
-                        mascotSize: mascotSize,
+                        iconSize: compactIconSize,
                         notchW: effectiveNotchW,
                         notchHeight: notchHeight,
                         hasNotch: hasNotch
@@ -502,11 +499,12 @@ struct NotchPanelView: View {
 
 // MARK: - Compact Wings (notch-level, 32px height)
 
-/// Left side: pixel character + status info
+/// Left side: agent icon and optional tool or quota information
 private struct CompactLeftWing: View {
     var appState: AppState
     let expanded: Bool
-    let mascotSize: CGFloat
+    let iconSize: CGFloat
+    let notchHeight: CGFloat
     let hasNotch: Bool
     let showToolStatus: Bool
     @AppStorage(SettingsKey.sessionGroupingMode) private var groupingMode = SettingsDefaults.sessionGroupingMode
@@ -542,17 +540,14 @@ private struct CompactLeftWing: View {
     @State private var lingerTimer: Timer?
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: expanded ? 6 : QuotaChipLayout.wingSpacing) {
             if expanded {
                 AppLogoView(size: 36, showBackground: false)
                 if appState.sessions.count > 1 {
                     SessionGroupingTabs(mode: $groupingMode)
                 }
             } else {
-                MascotView(source: displaySource, status: displayStatus, size: mascotSize)
-                    .id(displaySource)
-                    .transition(.opacity)
-                    .animation(.easeInOut(duration: 0.3), value: displaySource)
+                AgentBrandIcon(source: displaySource, size: iconSize)
 
                 // On notch screens, show tool name only (no description, space is tight)
                 if hasNotch, showToolStatus, let tool = shownTool {
@@ -573,7 +568,7 @@ private struct CompactLeftWing: View {
                         limit: limit,
                         snapshot: snapshot,
                         stale: appState.claudeQuota.lastError != nil,
-                        showsPace: QuotaChip.paceFits(mascotSize: mascotSize)
+                        showsPace: QuotaChip.paceFits(mascotSize: notchHeight - 6)
                     )
                         .fixedSize()
                         .background(GeometryReader { geo in
@@ -583,7 +578,7 @@ private struct CompactLeftWing: View {
                 }
             }
         }
-        .padding(.leading, 6)
+        .padding(.leading, expanded ? 6 : QuotaChipLayout.wingLeading)
         .clipped()
         .onChange(of: liveTool) { _, newTool in
             lingerTimer?.invalidate()
@@ -718,7 +713,7 @@ private struct CompactRightWing: View {
     }
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: expanded ? 6 : 4) {
             if expanded {
                 ExpandedHeaderControls(appState: appState, soundEnabled: $soundEnabled)
             } else {
@@ -799,7 +794,7 @@ private struct CompactRightWing: View {
                 }
             }
         }
-        .padding(.trailing, 6)
+        .padding(.trailing, expanded ? 6 : 4)
         // Its natural width, reported so the collapsed bar can make room for
         // it clear of the notch (CompactRightWingLayout).
         .fixedSize(horizontal: true, vertical: false)
@@ -1227,7 +1222,7 @@ private struct SessionGroupingTabs: View {
 // MARK: - Idle Indicator Bar
 
 private struct IdleIndicatorBar: View {
-    let mascotSize: CGFloat
+    let iconSize: CGFloat
     let notchW: CGFloat
     let notchHeight: CGFloat
     let hasNotch: Bool
@@ -1235,9 +1230,8 @@ private struct IdleIndicatorBar: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            MascotView(source: defaultSource, status: .idle, size: mascotSize)
-                .opacity(0.5)
-                .padding(.leading, 6)
+            AgentBrandIcon(source: defaultSource, size: iconSize)
+                .padding(.leading, QuotaChipLayout.wingLeading)
             Spacer(minLength: hasNotch ? notchW : 0)
         }
         .frame(height: notchHeight)
@@ -3133,8 +3127,8 @@ enum QuotaChipLayout {
     }
 
     /// Left wing padding before the mascot, and the spacing after it.
-    static let wingLeading: CGFloat = 6
-    static let wingSpacing: CGFloat = 6
+    static let wingLeading: CGFloat = 4
+    static let wingSpacing: CGFloat = 4
     /// Clearance between the chip's tail and the notch edge.
     static let notchGap: CGFloat = 4
 
@@ -4202,10 +4196,10 @@ private struct SessionCard: View {
         .padding(.horizontal, 6)
     }
 
-    /// Character + subagent icons.
+    /// Agent and subagent icons.
     private var mascotColumn: some View {
         VStack(spacing: 3) {
-            MascotView(source: session.mascotSource, status: session.status, size: 32, animates: false)
+            AgentBrandIcon(source: session.mascotSource, size: 28)
             if showAgentDetails && !session.subagents.isEmpty {
                 let sorted = session.subagents.values.sorted { $0.startTime < $1.startTime }
                 // Grid: 4 per row, 8px icons
@@ -4488,7 +4482,7 @@ private struct SessionCard: View {
         let expands = compactExpands
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                MascotView(source: session.mascotSource, status: session.status, size: 18, animates: false)
+                AgentBrandIcon(source: session.mascotSource, size: 18)
                     .frame(width: 22)
                 Text(session.headline(showProjectName: showProjectName).text)
                     .font(.system(size: fontSize, weight: .bold, design: .monospaced))
@@ -5289,12 +5283,28 @@ private struct Line: Shape {
 
 // MARK: - Shared Helpers
 
+private struct AgentBrandIcon: View {
+    let source: String
+    let size: CGFloat
+
+    var body: some View {
+        if let icon = cliIcon(source: source, size: size) {
+            Image(nsImage: icon)
+                .renderingMode(.original)
+                .resizable()
+                .scaledToFit()
+                .frame(width: size, height: size)
+                .accessibilityLabel(source == "dsh" ? "DeepSeek Harness" : source.capitalized)
+        }
+    }
+}
+
 private let cliIconFiles: [String: String] = [
     "claude": "claude",
     "codex": "codex",
     "gemini": "gemini",
     "antigravity": "antigravity",
-    "google-antigravity": "gemini",
+    "google-antigravity": "antigravity",
     "cursor": "cursor",
     "cursor-cli": "cursor",
     "trae": "trae",
